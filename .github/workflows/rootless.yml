@@ -8,7 +8,8 @@ permissions:
   contents: read
 jobs:
   package:
-    runs-on: macos-15-intel
+    # Alternate hosted pools on retry when a runner cannot be allocated.
+    runs-on: ${{ github.run_attempt == '1' && 'macos-26-intel' || 'macos-15-intel' }}
     timeout-minutes: 30
     env:
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
