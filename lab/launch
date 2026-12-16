@@ -1,7 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-cd "$(dirname "$0")"
-root=$PWD
+root=$(cd "$(dirname "$0")" && pwd -P)
 if [[ ! -x /opt/X11/bin/xauth ]]; then
     echo 'Install XQuartz 2.8.7 first.' >&2
     exit 1
@@ -13,17 +12,18 @@ fi
 umask 077
 runtime=$(mktemp -d "${TMPDIR:-/tmp}/xql.XXXXXXXX")
 export XDG_RUNTIME_DIR="$runtime"
-export X11_PREFS_DOMAIN=$(plutil -extract CFBundleIdentifier raw XQuartzLab.app/Contents/Info.plist)
+export X11_PREFS_DOMAIN=$(plutil -extract CFBundleIdentifier raw "$root/XQuartzLab.app/Contents/Info.plist")
 export XQUARTZ_REDISPLAY_MS=${XQUARTZ_REDISPLAY_MS:-adaptive}
 export XAUTHORITY="$runtime/authority"
 touch "$XAUTHORITY"
+unset DISPLAY
 for number in {91..190}; do
     if [[ ! -e /tmp/.X11-unix/X$number && ! -e /tmp/.X$number-lock ]]; then
         export DISPLAY=":$number"
         break
     fi
 done
-if [[ "$DISPLAY" != ":$number" || -e /tmp/.X$number-lock || -e /tmp/.X11-unix/X$number ]]; then
+if [[ "${DISPLAY:-}" != ":$number" || -e /tmp/.X$number-lock || -e /tmp/.X11-unix/X$number ]]; then
     echo "No free X display" >&2
     exit 1
 fi
