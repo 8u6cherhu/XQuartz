@@ -1,0 +1,39 @@
+name: Rootless latency preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/rootless-latency]
+    paths: ['lab/**', '.github/workflows/rootless.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare build tools and X11 headers
+        run: |
+          brew install meson ninja pkgconf
+          curl -fsSL --retry 3 https://github.com/XQuartz/XQuartz/releases/download/XQuartz-2.8.7/XQuartz-2.8.7.pkg -o "$RUNNER_TEMP/X11.pkg"
+          echo "025cde5c3541950b7f12ba9cf04861892d500b3b3072a622302bc20764e2fce6  $RUNNER_TEMP/X11.pkg" | shasum -a 256 -c -
+          sudo installer -pkg "$RUNNER_TEMP/X11.pkg" -target /
+      - name: Apply the rootless patch to the pinned server
+        run: |
+          git submodule update --init --depth 1 src/xorg/proto/xorgproto src/xquartz/xserver
+          git -C src/xquartz/xserver apply --check "$PWD/lab/rootless.patch"
+          git -C src/xquartz/xserver apply "$PWD/lab/rootless.patch"
+      - name: Compile and verify
+        run: |
+          bash lab/build.sh
+          bash lab/package.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: XQuartzLab-arm64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30

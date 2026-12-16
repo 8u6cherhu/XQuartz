@@ -1,0 +1,193 @@
+diff --git a/miext/rootless/rootless.h b/miext/rootless/rootless.h
+index 7e5a15d..731a96f 100644
+--- a/miext/rootless/rootless.h
++++ b/miext/rootless/rootless.h
+@@ -67,6 +67,10 @@ typedef struct _RootlessWindowRec {
+     int bytesPerRow;
+ 
+     PixmapPtr pixmap;
++    /* Global coordinates, valid only while the frame is locked. */
++    BoxRec pending_damage;
++    int damage_x, damage_y;
++    unsigned int has_pending_damage:1;
+ 
+     unsigned int is_drawing:1;  // Currently drawing?
+     unsigned int is_reorder_pending:1;
+diff --git a/miext/rootless/rootlessCommon.c b/miext/rootless/rootlessCommon.c
+index f4679fd..1ae6e32 100644
+--- a/miext/rootless/rootlessCommon.c
++++ b/miext/rootless/rootlessCommon.c
+@@ -366,6 +366,51 @@ RootlessRestoreSubtreePixmaps(WindowPtr pWin, RootlessWindowPtr winRec)
+     TraverseTree(pWin, RestorePreDrawingPixmapVisitor, (void *) winRec);
+ }
+ 
++/* Send pending marks before any unlock, including an unlock without
++ * presentation. The native backend may flush that frame later. */
++static void
++RootlessSubmitDamage(RootlessWindowPtr frame)
++{
++    if (!frame->has_pending_damage)
++        return;
++    RootlessScreenPtr screen = SCREENREC(frame->win->drawable.pScreen);
++    screen->imp->DamageRects(frame->wid, 1, &frame->pending_damage,
++                             -frame->damage_x, -frame->damage_y);
++    frame->has_pending_damage = FALSE;
++}
++
++static void
++RootlessMarkDamage(RootlessWindowPtr frame, RegionPtr damage)
++{
++    RootlessScreenPtr screen = SCREENREC(frame->win->drawable.pScreen);
++    int count = RegionNumRects(damage);
++    BoxPtr boxes = RegionRects(damage);
++
++    if (screen->batch_damage && frame->is_drawing && count == 1) {
++        BoxPtr prev = &frame->pending_damage;
++        /* Only merge equal-width scan bands with an exact rectangular
++         * union. A bounding box over gaps would expose unpainted pixels. */
++        if (frame->has_pending_damage && frame->damage_x == frame->x &&
++            frame->damage_y == frame->y && prev->x1 == boxes->x1 &&
++            prev->x2 == boxes->x2 && prev->y1 <= boxes->y2 &&
++            prev->y2 >= boxes->y1) {
++            if (boxes->y1 < prev->y1)
++                prev->y1 = boxes->y1;
++            if (boxes->y2 > prev->y2)
++                prev->y2 = boxes->y2;
++            return;
++        }
++        RootlessSubmitDamage(frame);
++        *prev = *boxes;
++        frame->damage_x = frame->x;
++        frame->damage_y = frame->y;
++        frame->has_pending_damage = TRUE;
++        return;
++    }
++    RootlessSubmitDamage(frame);
++    screen->imp->DamageRects(frame->wid, count, boxes, -frame->x, -frame->y);
++}
++
+ /*
+  * RootlessStopDrawingFrame
+  *  Stop drawing to the given frame's backing buffer. If flush is true, damaged regions are flushed to the screen.
+@@ -379,6 +424,7 @@ RootlessStopDrawingFrame(RootlessWindowPtr winRec, Bool flush)
+     ScreenPtr pScreen = pWin->drawable.pScreen;
+ 
+     if (winRec->is_drawing) {
++        RootlessSubmitDamage(winRec);
+         SCREENREC(pScreen)->imp->StopDrawing(winRec->wid, flush);
+ 
+         FreeScratchPixmapHeader(winRec->pixmap);
+@@ -467,16 +513,7 @@ RootlessDamageRegion(WindowPtr pWindow, RegionPtr pRegion)
+             if (in == rgnIN) {
+                 /* clip totally contains pRegion */
+ 
+-                SCREENREC(pWindow->drawable.pScreen)->imp->DamageRects(winRec->
+-                                                                       wid,
+-                                                                       RegionNumRects
+-                                                                       (pRegion),
+-                                                                       RegionRects
+-                                                                       (pRegion),
+-                                                                       -winRec->
+-                                                                       x,
+-                                                                       -winRec->
+-                                                                       y);
++                RootlessMarkDamage(winRec, pRegion);
+ 
+                 RootlessQueueRedisplay(pTop->drawable.pScreen);
+                 goto out;
+@@ -493,13 +530,7 @@ RootlessDamageRegion(WindowPtr pWindow, RegionPtr pRegion)
+         RegionNull(&clipped);
+         RegionIntersect(&clipped, &pWindow->borderClip, pRegion);
+ 
+-        SCREENREC(pWindow->drawable.pScreen)->imp->DamageRects(winRec->wid,
+-                                                               RegionNumRects
+-                                                               (&clipped),
+-                                                               RegionRects
+-                                                               (&clipped),
+-                                                               -winRec->x,
+-                                                               -winRec->y);
++        RootlessMarkDamage(winRec, &clipped);
+ 
+         RegionUninit(&clipped);
+ 
+diff --git a/miext/rootless/rootlessCommon.h b/miext/rootless/rootlessCommon.h
+index 031d948..443ab91 100644
+--- a/miext/rootless/rootlessCommon.h
++++ b/miext/rootless/rootlessCommon.h
+@@ -122,6 +122,9 @@ typedef struct _RootlessScreenRec {
+     ColormapPtr colormap;
+ 
+     void *redisplay_timer;
++    CARD32 redisplay_delay;
++    CARD32 first_redisplay_delay;
++    unsigned int batch_damage:1;
+     unsigned int redisplay_timer_set:1;
+     unsigned int redisplay_queued:1;
+     unsigned int redisplay_expired:1;
+diff --git a/miext/rootless/rootlessScreen.c b/miext/rootless/rootlessScreen.c
+index 8f6e1bc..a782da7 100644
+--- a/miext/rootless/rootlessScreen.c
++++ b/miext/rootless/rootlessScreen.c
+@@ -48,6 +48,7 @@
+ #include <sys/stat.h>
+ #include <fcntl.h>
+ #include <string.h>
++#include <stdlib.h>
+ 
+ #include "rootlessCommon.h"
+ #include "rootlessWindow.h"
+@@ -837,7 +838,7 @@ RootlessRedisplayCallback(OsTimerPtr timer, CARD32 time, void *arg)
+     /* Reinstall the timer immediately, so we get as close to our
+        redisplay interval as possible. */
+ 
+-    return ROOTLESS_REDISPLAY_DELAY;
++    return screenRec->redisplay_delay;
+ }
+ 
+ /*
+@@ -856,7 +857,7 @@ RootlessQueueRedisplay(ScreenPtr pScreen)
+         return;
+ 
+     screenRec->redisplay_timer = TimerSet(screenRec->redisplay_timer,
+-                                          0, ROOTLESS_REDISPLAY_DELAY,
++                                          0, screenRec->first_redisplay_delay,
+                                           RootlessRedisplayCallback, screenRec);
+     screenRec->redisplay_timer_set = TRUE;
+ }
+@@ -911,6 +912,24 @@ RootlessAllocatePrivates(ScreenPtr pScreen)
+ 
+     s->redisplay_timer = NULL;
+     s->redisplay_timer_set = FALSE;
++    s->redisplay_queued = FALSE;
++    s->redisplay_expired = FALSE;
++    s->redisplay_delay = ROOTLESS_REDISPLAY_DELAY;
++    s->batch_damage = FALSE;
++#ifdef __APPLE__
++    const char *batch = getenv("XQUARTZ_BATCH_DAMAGE");
++    const char *delay = getenv("XQUARTZ_REDISPLAY_MS");
++    s->batch_damage = batch && strcmp(batch, "1") == 0;
++    if (delay && delay[0] >= '1' && delay[0] <= '9' && !delay[1])
++        s->redisplay_delay = delay[0] - '0';
++#endif
++    s->first_redisplay_delay = s->redisplay_delay;
++#ifdef __APPLE__
++    /* Short first deadline after idle. Once active, the timer callback
++     * keeps the normal cadence to avoid splitting a stream of uploads. */
++    if (delay && strcmp(delay, "adaptive") == 0)
++        s->first_redisplay_delay = 4;
++#endif
+ 
+     return TRUE;
+ }
+diff --git a/miext/rootless/rootlessWindow.c b/miext/rootless/rootlessWindow.c
+index a334211..d3fc566 100644
+--- a/miext/rootless/rootlessWindow.c
++++ b/miext/rootless/rootlessWindow.c
+@@ -412,6 +412,7 @@ RootlessEnsureFrame(WindowPtr pWin)
+     RootlessInitializeFrame(pWin, winRec);
+ 
+     winRec->is_drawing = FALSE;
++    winRec->has_pending_damage = FALSE;
+     winRec->is_reorder_pending = FALSE;
+     winRec->is_resize_pending = FALSE;
+     winRec->pixmap = NULL;

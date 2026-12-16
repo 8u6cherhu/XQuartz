@@ -1,0 +1,56 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+root=$PWD
+if [[ ! -x /opt/X11/bin/xauth ]]; then
+    echo 'Install XQuartz 2.8.7 first.' >&2
+    exit 1
+fi
+if [[ $# -eq 0 ]]; then
+    echo 'Usage: ./launch command [args...]' >&2
+    exit 2
+fi
+umask 077
+runtime=$(mktemp -d "${TMPDIR:-/tmp}/xql.XXXXXXXX")
+export XDG_RUNTIME_DIR="$runtime"
+export X11_PREFS_DOMAIN=$(plutil -extract CFBundleIdentifier raw XQuartzLab.app/Contents/Info.plist)
+export XQUARTZ_REDISPLAY_MS=${XQUARTZ_REDISPLAY_MS:-adaptive}
+export XAUTHORITY="$runtime/authority"
+touch "$XAUTHORITY"
+for number in {91..190}; do
+    if [[ ! -e /tmp/.X11-unix/X$number && ! -e /tmp/.X$number-lock ]]; then
+        export DISPLAY=":$number"
+        break
+    fi
+done
+if [[ "$DISPLAY" != ":$number" || -e /tmp/.X$number-lock || -e /tmp/.X11-unix/X$number ]]; then
+    echo "No free X display" >&2
+    exit 1
+fi
+server=
+cleanup() {
+    if [[ -n "$server" ]]; then
+        kill "$server" 2>/dev/null || true
+        wait "$server" 2>/dev/null || true
+    fi
+    rm -rf "$runtime"
+}
+trap cleanup EXIT
+trap 'exit 1' TERM HUP INT
+printf 'add %s . %s\n' "$DISPLAY" "$(openssl rand -hex 16)" | /opt/X11/bin/xauth -f "$XAUTHORITY"
+"$root/XQuartzLab.app/Contents/MacOS/X11.bin" --listenonly &
+server=$!
+sleep 1
+kill -0 "$server"
+"$root/Xquartz" "$DISPLAY" -depth "${XQL_DEPTH:-24}" -auth "$XAUTHORITY" -nolisten tcp -noreset &
+for attempt in {1..100}; do
+    if [[ -f /tmp/.X$number-lock ]] && [[ $(cat "/tmp/.X$number-lock") -eq $server ]] &&
+        /opt/X11/bin/xdpyinfo >/dev/null 2>&1; then
+        "$@"
+        exit $?
+    fi
+    kill -0 "$server"
+    sleep 0.1
+done
+echo 'Display startup timed out' >&2
+exit 1
