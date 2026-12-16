@@ -11,18 +11,31 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 30
     env:
-      HOMEBREW_NO_AUTO_UPDATE: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Prepare build tools and X11 headers
+      - name: Prepare pinned Meson and runner tools
         run: |
           sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
-          brew install meson ninja pkgconf
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install meson==1.9.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          ninja --version
+          pkg-config --version
+      - name: Download and validate the official XQuartz runtime
+        run: |
           curl -fsSL --retry 3 https://github.com/XQuartz/XQuartz/releases/download/XQuartz-2.8.7/XQuartz-2.8.7.pkg -o "$RUNNER_TEMP/X11.pkg"
           echo "025cde5c3541950b7f12ba9cf04861892d500b3b3072a622302bc20764e2fce6  $RUNNER_TEMP/X11.pkg" | shasum -a 256 -c -
-          sudo installer -pkg "$RUNNER_TEMP/X11.pkg" -target /
+      - name: Extract X11 headers and libraries
+        run: |
+          pkgutil --expand-full "$RUNNER_TEMP/X11.pkg" "$RUNNER_TEMP/expanded"
+          sdk=$(find "$RUNNER_TEMP/expanded" -path '*/opt/X11/include/GL/gl.h' -print -quit)
+          test -n "$sdk"
+          sudo mkdir -p /opt/X11
+          sudo ditto "${sdk%/include/GL/gl.h}" /opt/X11
+          test -x /opt/X11/bin/xkbcomp
       - name: Apply the rootless patch to the pinned server
         run: |
           git submodule update --init --depth 1 src/xorg/proto/xorgproto src/xquartz/xserver
