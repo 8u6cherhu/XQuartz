@@ -15,7 +15,7 @@ codesign --force --sign - "$stage/Xquartz"
 codesign --verify --strict --deep "$stage/XQuartzLab.app"
 binary="$stage/XQuartzLab.app/Contents/MacOS/X11.bin"
 for executable in "$binary" "$stage/XQuartzLab.app/Contents/MacOS/X11" "$stage/Xquartz"; do
-    lipo -verify_arch arm64 "$executable"
+    lipo "$executable" -verify_arch arm64
 done
 {
     git rev-parse HEAD
