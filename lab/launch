@@ -11,6 +11,37 @@ if [[ $# -eq 0 ]]; then
 fi
 umask 077
 runtime=$(mktemp -d "${TMPDIR:-/tmp}/xql.XXXXXXXX")
+server=
+stub=
+lock_id=
+socket_id=
+stop_child() {
+    local pid=$1
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" 2>/dev/null || true
+        for _ in {1..30}; do
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 0.1
+        done
+        kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    fi
+}
+cleanup() {
+    trap - EXIT INT TERM HUP
+    stop_child "$server"
+    stop_child "$stub"
+    if [[ -n "$lock_id" && -O "$lock" && $(stat -f '%d:%i' "$lock") == "$lock_id" ]] &&
+       [[ $(cat "$lock") -eq $server ]]; then
+        if [[ -O "$socket" && -S "$socket" && $(stat -f '%d:%i' "$socket") == "$socket_id" ]]; then
+            rm -f "$socket"
+        fi
+        rm -f "$lock"
+    fi
+    rm -rf "$runtime"
+}
+trap cleanup EXIT
+trap 'exit 1' TERM HUP INT
 export XDG_RUNTIME_DIR="$runtime"
 export X11_PREFS_DOMAIN=$(plutil -extract CFBundleIdentifier raw "$root/XQuartzLab.app/Contents/Info.plist")
 export XQUARTZ_REDISPLAY_MS=${XQUARTZ_REDISPLAY_MS:-adaptive}
@@ -27,25 +58,20 @@ if [[ "${DISPLAY:-}" != ":$number" || -e /tmp/.X$number-lock || -e /tmp/.X11-uni
     echo "No free X display" >&2
     exit 1
 fi
-server=
-cleanup() {
-    if [[ -n "$server" ]]; then
-        kill "$server" 2>/dev/null || true
-        wait "$server" 2>/dev/null || true
-    fi
-    rm -rf "$runtime"
-}
-trap cleanup EXIT
-trap 'exit 1' TERM HUP INT
 printf 'add %s . %s\n' "$DISPLAY" "$(openssl rand -hex 16)" | /opt/X11/bin/xauth -f "$XAUTHORITY"
 "$root/XQuartzLab.app/Contents/MacOS/X11.bin" --listenonly &
 server=$!
 sleep 1
 kill -0 "$server"
 "$root/Xquartz" "$DISPLAY" -depth "${XQL_DEPTH:-24}" -auth "$XAUTHORITY" -nolisten tcp -noreset &
+stub=$!
+lock="/tmp/.X$number-lock"
+socket="/tmp/.X11-unix/X$number"
 for attempt in {1..100}; do
     if [[ -f /tmp/.X$number-lock ]] && [[ $(cat "/tmp/.X$number-lock") -eq $server ]] &&
         /opt/X11/bin/xdpyinfo >/dev/null 2>&1; then
+        lock_id=$(stat -f '%d:%i' "$lock")
+        socket_id=$(stat -f '%d:%i' "$socket")
         "$@"
         exit $?
     fi
