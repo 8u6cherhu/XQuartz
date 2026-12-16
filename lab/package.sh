@@ -2,6 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 build=.local/arm64
+if [[ $(uname -m) == x86_64 || ${CROSS_ARM64:-0} == 1 ]]; then
+    build=.local/arm64-cross
+fi
 stage="$build/XQuartzLab"
 mkdir -p "$stage" dist
 ditto "$build/XQuartzLab.app" "$stage/XQuartzLab.app"
@@ -11,7 +14,9 @@ chmod +x "$stage/launch"
 codesign --force --sign - "$stage/Xquartz"
 codesign --verify --strict --deep "$stage/XQuartzLab.app"
 binary="$stage/XQuartzLab.app/Contents/MacOS/X11.bin"
-lipo -verify_arch arm64 "$binary"
+for executable in "$binary" "$stage/XQuartzLab.app/Contents/MacOS/X11" "$stage/Xquartz"; do
+    lipo -verify_arch arm64 "$executable"
+done
 {
     git rev-parse HEAD
     git submodule status src/xorg/proto/xorgproto src/xquartz/xserver

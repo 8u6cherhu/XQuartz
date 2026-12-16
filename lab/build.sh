@@ -21,6 +21,11 @@ if [[ ! -f /opt/X11/include/GL/gl.h ]]; then
 fi
 
 root="$PWD/.local"
+cross=()
+if [[ $(uname -m) == x86_64 || ${CROSS_ARM64:-0} == 1 ]]; then
+    profile=arm64-cross
+    cross=(--cross-file "$PWD/lab/arm64.ini")
+fi
 build="$root/$profile"
 sdk="$root/protocol-sdk"
 export MACOSX_DEPLOYMENT_TARGET=26.0
@@ -36,9 +41,10 @@ pkg-config --atleast-version=1.5.0 applewmproto
 export CFLAGS="$cpu -fstack-protector-strong"
 CFLAGS="$CFLAGS -D_FORTIFY_SOURCE=2"
 export OBJCFLAGS="$CFLAGS"
+export CFLAGS_FOR_BUILD="-O2" OBJCFLAGS_FOR_BUILD="-O2"
 mkdir -p "$build"
 if [[ ! -f "$build/build.ninja" ]]; then
-    meson setup "$build" "$server" --prefix=/opt/X11 --wrap-mode=nofallback \
+    meson setup "$build" "$server" ${cross[@]+"${cross[@]}"} --prefix=/opt/X11 --wrap-mode=nofallback \
         "${options[@]}" -Dxquartz=true -Dxvfb=true -Dxorg=false -Dxnest=false \
         -Dxephyr=false -Dxcsecurity=true -Dapple-application-name=XQuartzLab \
         -Dbundle-id-prefix=org.xquartzlab.preview \
